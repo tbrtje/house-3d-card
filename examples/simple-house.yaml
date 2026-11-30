@@ -65,4 +65,5 @@ outdoor:
     - { id: schuppen, name: Schuppen, kind: building, height: 2.2, rect: [16, 2, 19, 5] }
     - { id: hecke, kind: hedge, height: 1.6, rect: [-8, -14, -7.4, 14], label: false }
     - { id: automower, name: Mähroboter, kind: mower, at: [-6.4, 3], heading: 270, entity: lawn_mower.automower }
+    - { id: zaun, name: Zaun, kind: fence, line: [[-7.4, 13.8], [10.3, 13.8]], height: 0.7, spacing: 3, label: false }
     - { id: wall, kind: berm, line: [[-4, -13], [20, -13]], height: 1.8, width: 2, base: 7, label: false }

@@ -5,7 +5,7 @@
  * The house geometry lives in the card config, never in this file.
  * SPDX-License-Identifier: MIT
  */
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const THREE_URL = new URL("./three.module.min.js", import.meta.url).href;
 const WARM = [255, 183, 92];
 
@@ -71,8 +71,22 @@ const stairEnd = (z) => {
   const dx = z.to[0] - z.from[0], dy = z.to[1] - z.from[1], l = Math.hypot(dx, dy) || 1, k = (z.landing || 0) / l;
   return [z.to[0] + dx * k, z.to[1] + dy * k];
 };
+// pillars of a fence: at every corner of z.line and at most z.spacing apart
+const fencePosts = (z) => {
+  const out = [], pts = z.line, spacing = z.spacing || 2.5;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    if (!len) continue;
+    const ang = Math.atan2(dy, dx), n = Math.max(1, Math.ceil(len / spacing));
+    for (let j = i === 1 ? 0 : 1; j <= n; j++) out.push({ at: [a[0] + dx * j / n, a[1] + dy * j / n], ang });
+  }
+  return out;
+};
+const fencePillar = (z) => ((z.pillars || "brick") === "brick" ? 0.4 : z.pillars === "wood" ? 0.12 : 0.06);
 const HEATPUMP = [1.17, 0.727, 0.96];     // SolvisLea Pro 7: width, depth, height in metres
-const outline = (z) => z.poly || (z.line ? strip(z.line, (z.base || 8) / 2) :
+// half width of a zone drawn along a line: fence 0.2, berm its base, hedge 0.8 m, path 1 m by default
+const lineHalf = (z) => (z.kind === "fence" ? 0.2 : z.kind === "berm" ? (z.base || 8) / 2 : (z.width || (z.kind === "hedge" ? 0.8 : 1)) / 2);
+const outline = (z) => z.poly || (z.line ? strip(z.line, lineHalf(z)) :
   z.ellipse ? ellipse(z.ellipse) : z.from ? strip([z.from, stairEnd(z)], (z.width || 0.8) / 2) :
   z.at ? (z.kind === "heatpump" ? box(z.at, HEATPUMP[0], HEATPUMP[1], z.heading) : box(z.at, 1, 1, z.heading)) : rect(z.rect));
 // distance from a point to a polyline
@@ -207,22 +221,27 @@ class HouseBase extends HTMLElement {
     }
   }
 
-  // drag rotates, pinch/wheel zooms, tap and hold act on the room under the pointer
-  _bindPointer(stage, { pick, rotate, zoom, getView }) {
+  // drag rotates; right/middle button, shift+drag or two fingers pan; pinch/wheel zooms;
+  // tap and hold act on the room under the pointer
+  _bindPointer(stage, { pick, rotate, zoom, pan, getView }) {
     const pts = new Map();
     let start = null, holdTimer = null, pinch = null;
+    const mid = () => { const [a, b] = [...pts.values()]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1])]; };
+    stage.addEventListener("contextmenu", (e) => e.preventDefault());
     stage.addEventListener("pointerdown", (e) => {
       if (e.target.closest?.(".reset")) return;
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       stage.setPointerCapture(e.pointerId);
       if (pts.size === 2) {
-        const [a, b] = [...pts.values()];
-        pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), view: getView() };
+        const [x, y, d] = mid();
+        pinch = { x, y, d, view: getView() };
         clearTimeout(holdTimer);
         start = null;
         return;
       }
-      start = { x: e.clientX, y: e.clientY, view: getView(), moved: false, held: false };
+      const panning = e.pointerType === "mouse" && (e.button === 1 || e.button === 2 || e.shiftKey || e.ctrlKey || e.metaKey);
+      start = { x: e.clientX, y: e.clientY, view: getView(), moved: false, held: false, pan: panning };
+      if (panning) return;
       const room = pick(e.clientX, e.clientY);
       holdTimer = setTimeout(() => {
         if (start && !start.moved && room) {
@@ -235,8 +254,9 @@ class HouseBase extends HTMLElement {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       if (pinch && pts.size === 2) {
-        const [a, b] = [...pts.values()];
-        return zoom(Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d, pinch.view);
+        const [x, y, d] = mid();
+        zoom(d / pinch.d, pinch.view);
+        return pan(x - pinch.x, y - pinch.y, pinch.view);
       }
       if (!start) return;
       const dx = e.clientX - start.x, dy = e.clientY - start.y;
@@ -244,7 +264,7 @@ class HouseBase extends HTMLElement {
       start.moved = true;
       clearTimeout(holdTimer);
       stage.classList.add("drag");
-      rotate(dx, dy, start.view);
+      (start.pan ? pan : rotate)(dx, dy, start.view);
     });
     const end = (e) => {
       if (!pts.has(e.pointerId)) return;
@@ -252,7 +272,7 @@ class HouseBase extends HTMLElement {
       stage.classList.remove("drag");
       clearTimeout(holdTimer);
       if (pts.size < 2) pinch = null;
-      if (start && !start.moved && !start.held && e.type === "pointerup") {
+      if (start && !start.moved && !start.held && !start.pan && e.type === "pointerup") {
         const room = pick(e.clientX, e.clientY);
         if (room) this._tap(room);
       }
@@ -278,7 +298,7 @@ const S_FLAT = ["lawn", "paved", "road", "bed"];  // stacked in list order, like
 class HouseSchematic extends HouseBase {
   constructor() {
     super();
-    this._view = { az: -18, tilt: 56, zoom: 1 };
+    this._view = { az: -18, tilt: 56, zoom: 1, x: 0, y: 0 };
     this._floor = "0";
     this._mode = "light";
   }
@@ -342,7 +362,7 @@ class HouseSchematic extends HouseBase {
         </div>
         <div class="stage">
           <div class="world"></div>
-          <div class="hint">Ziehen zum Drehen · Tippen schaltet Licht · Halten öffnet den Raum</div>
+          <div class="hint">Ziehen dreht · Rechtsklick oder zwei Finger verschieben · Tippen schaltet Licht · Halten öffnet den Raum</div>
           <ha-icon-button class="reset" label="Ansicht zurücksetzen"><ha-icon icon="mdi:rotate-3d-variant"></ha-icon></ha-icon-button>
         </div>
       </ha-card>`;
@@ -358,7 +378,7 @@ class HouseSchematic extends HouseBase {
       this._update();
     }));
     root.querySelector(".reset").addEventListener("click", () => {
-      this._view = { az: -18, tilt: 56, zoom: 1 };
+      this._view = { az: -18, tilt: 56, zoom: 1, x: 0, y: 0 };
       this._transform();
     });
     this._bindStyleButton();
@@ -372,6 +392,12 @@ class HouseSchematic extends HouseBase {
       },
       zoom: (f, v) => {
         this._view.zoom = Math.max(0.35, Math.min(2.5, v.zoom * f));
+        this._transform();
+      },
+      pan: (dx, dy, v) => {
+        const { width, height } = this._stage.getBoundingClientRect();
+        this._view.x = Math.max(-width, Math.min(width, v.x + dx));
+        this._view.y = Math.max(-height, Math.min(height, v.y + dy));
         this._transform();
       },
     });
@@ -405,8 +431,8 @@ class HouseSchematic extends HouseBase {
     this._zones().forEach((z) => {
       const kind = z.kind === "berm" ? "lawn" : z.kind || "paved";
       const p = outline(z);
-      const solidObj = kind === "building" || kind === "hedge" || kind === "heatpump";
-      const tall = z.height || (kind === "heatpump" ? HEATPUMP[2] : 2);
+      const solidObj = kind === "building" || kind === "hedge" || kind === "heatpump" || kind === "fence";
+      const tall = z.height || (kind === "heatpump" ? HEATPUMP[2] : kind === "fence" ? 0.7 : 2);
       const zf = flat.includes(z) ? S_Z.lawn + 0.04 * flat.indexOf(z) / Math.max(1, flat.length - 1) : S_Z[kind] ?? S_Z.paved;
       const fl = this._plane(outside, p, solidObj ? 0 : zf, z.id);
       const walls = solidObj ? this._walls(outside, p, tall, z.id) : [];
@@ -494,9 +520,9 @@ class HouseSchematic extends HouseBase {
   }
 
   _transform() {
-    const { az, tilt, zoom } = this._view;
+    const { az, tilt, zoom, x = 0, y = 0 } = this._view;
     if (!this._world) return;
-    this._world.style.transform = `rotateX(${tilt}deg) rotateZ(${az}deg) scale3d(${zoom},${zoom},${zoom})`;
+    this._world.style.transform = `translate(${x}px, ${y}px) rotateX(${tilt}deg) rotateZ(${az}deg) scale3d(${zoom},${zoom},${zoom})`;
     // labels stay upright and face the camera
     const px = this._px, [cx, cy] = this._c || [0, 0];
     Object.values(this._els || {}).forEach(({ lb }) => {
@@ -520,9 +546,9 @@ class HouseSchematic extends HouseBase {
     // floors are opaque so the lawn does not shine through, except the
     // floating upper storeys in the stacked view
     const solid = dark
-      ? { on: "#3a3d44", off: "#2e3036", lawn: "#2c4a2f", paved: "#45464b", bed: "#3b3026", mower: "#b5561c", heatpump: "#4a4d52", stairs: "#6b6f74", road: "#1f2024", water: "#24425c", deck: "#5a4632",
+      ? { on: "#3a3d44", off: "#2e3036", lawn: "#2c4a2f", paved: "#45464b", bed: "#3b3026", mower: "#b5561c", heatpump: "#4a4d52", fence: "#6e3f33", stairs: "#6b6f74", road: "#1f2024", water: "#24425c", deck: "#5a4632",
         building: "#4a4740", hedge: "#24401f", slab: "#1e1f23" }
-      : { on: "#e4e7ec", off: "#eef0f3", lawn: "#b9d7a8", paved: "#d3d3d6", bed: "#b7a184", mower: "#e8641b", heatpump: "#7d8187", stairs: "#b4b8bd", road: "#8e9197", water: "#8fbfe0", deck: "#c8a77e",
+      : { on: "#e4e7ec", off: "#eef0f3", lawn: "#b9d7a8", paved: "#d3d3d6", bed: "#b7a184", mower: "#e8641b", heatpump: "#7d8187", fence: "#a0604c", stairs: "#b4b8bd", road: "#8e9197", water: "#8fbfe0", deck: "#c8a77e",
         building: "#c9c2b6", hedge: "#6f9a5f", slab: "#9a9ca3" };
     this._stage.style.setProperty("--slab", solid.slab);
     const seeThrough = this._floor === "all";
@@ -536,9 +562,9 @@ class HouseSchematic extends HouseBase {
       let under = g.out ? solid[g.kind] || solid.paved : linked ? solid.on : solid.off;
       if (seeThrough && g.floor > 0) under = `${base}${linked ? 0.13 : 0.06})`;
       let floor = under;
-      let wall = g.kind === "hedge" ? solid.hedge : g.kind === "building" ? solid.building : g.kind === "heatpump" ? solid.heatpump
+      let wall = g.kind === "hedge" || g.kind === "heatpump" || g.kind === "fence" ? solid[g.kind] : g.kind === "building" ? solid.building
         : `${base}${linked ? 0.16 : 0.08})`;
-      (tops || []).forEach((t, i) => (t.style.background = g.kind === "hedge" || g.kind === "heatpump" ? solid[g.kind]
+      (tops || []).forEach((t, i) => (t.style.background = g.kind === "hedge" || g.kind === "heatpump" || g.kind === "fence" ? solid[g.kind]
         : cfg.roof && i === tops.length - 1 ? `${base}0.14)` : solid.road));
       if (this._mode === "light" && light) {
         const a = 0.35 + 0.55 * light.bri;
@@ -676,7 +702,7 @@ const GROUND = {
   clinker: { fill: "#4e3129", bricks: ["#7d4434", "#6f3b2f", "#87503e", "#663529", "#7a4636", "#8c5744"], soldier: "#5f3328",
     edge: "rgba(50,28,22,.7)" },
   concrete: { fill: "#7f7d79", bricks: ["#a19e99", "#97948f", "#aaa7a2", "#9c9893"], edge: "rgba(70,66,60,.55)" },
-  gravel: { fill: "#b3aea5", speckle: ["#8f8a82", "#cfcac1", "#a29d94", "#7d786f", "#c2bdb4"], dense: 400 },
+  gravel: { fill: "#9e998f", speckle: ["#7f7a72", "#bdb8ae", "#8f8a80", "#6c675f", "#aea99f"], dense: 400 },
   road: { fill: "#6c6e73", edge: "rgba(200,200,200,.35)" },
   bed: { fill: "#5e4a36", speckle: ["#4c3b2a", "#6f5a43", "#556b3a"], edge: "rgba(40,32,24,.5)" },
 };
@@ -724,7 +750,7 @@ class HouseReal extends HouseBase {
   constructor() {
     super();
     this._mode = "house";
-    this._orbit = { theta: 0.55, phi: 1.0, r: 46 };
+    this._orbit = { theta: 0.55, phi: 1.0, r: 46, x: 0, z: 0 };
   }
 
   _configChanged() {
@@ -776,6 +802,7 @@ class HouseReal extends HouseBase {
         .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
           text-align: center; color: var(--secondary-text-color); }
         .hint { color: rgba(255,255,255,.85); text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+        .reset { position: absolute; right: 10px; bottom: 6px; color: #fff; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
       </style>
       <ha-card>
         <div class="bar">
@@ -784,7 +811,8 @@ class HouseReal extends HouseBase {
           ${this._styleButton("schematic", "mdi:vector-square", "Schematische Ansicht")}
         </div>
         <div class="stage"><div class="msg">3D-Modell wird geladen …</div><div class="labels"></div>
-          <div class="hint">Ziehen zum Drehen · Tippen schaltet Licht · Halten öffnet den Raum</div></div>
+          <div class="hint">Ziehen dreht · Rechtsklick oder zwei Finger verschieben · Tippen schaltet Licht · Halten öffnet den Raum</div>
+          <ha-icon-button class="reset" label="Ansicht zurücksetzen"><ha-icon icon="mdi:rotate-3d-variant"></ha-icon></ha-icon-button></div>
       </ha-card>`;
     this._stage = this.shadowRoot.querySelector(".stage");
     this._labels = this.shadowRoot.querySelector(".labels");
@@ -794,6 +822,10 @@ class HouseReal extends HouseBase {
       this._applyMode();
     }));
     this._bindStyleButton();
+    this.shadowRoot.querySelector(".reset").addEventListener("click", () => {
+      this._orbit = { theta: 0.55, phi: 1.0, r: this._mode === "house" ? 46 : 38, x: 0, z: 0 };
+      this._dirty();
+    });
     try {
       this._T = await import(this._config.three_url ? new URL(this._config.three_url, location.origin).href : THREE_URL);
     } catch (err) {
@@ -829,7 +861,17 @@ class HouseReal extends HouseBase {
         this._dirty();
       },
       zoom: (f, v) => {
-        this._orbit.r = Math.max(12, Math.min(120, v.r / f));
+        this._orbit.r = Math.max(8, Math.min(120, v.r / f));
+        this._dirty();
+      },
+      // move the look-at point over the ground so the scene follows the pointer
+      pan: (dx, dy, v) => {
+        const h = this._stage.getBoundingClientRect().height || 1;
+        const k = (2 * this._orbit.r * Math.tan((this._camera.fov * Math.PI) / 360)) / h;
+        const kz = k / Math.max(0.35, Math.cos(this._orbit.phi));
+        const s = Math.sin(this._orbit.theta), c = Math.cos(this._orbit.theta), lim = this._panLimit || 40;
+        this._orbit.x = Math.max(-lim, Math.min(lim, v.x - dx * k * c - dy * kz * s));
+        this._orbit.z = Math.max(-lim, Math.min(lim, v.z + dx * k * s - dy * kz * c));
         this._dirty();
       },
     });
@@ -856,7 +898,7 @@ class HouseReal extends HouseBase {
 
   _draw() {
     const { theta, phi, r } = this._orbit;
-    const [cx, , cz] = this._center;
+    const cx = this._center[0] + this._orbit.x, cz = this._center[2] + this._orbit.z;
     const c = this._camera;
     c.position.set(cx + r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi), cz + r * Math.sin(phi) * Math.cos(theta));
     c.lookAt(cx, 1.5, cz);
@@ -958,6 +1000,7 @@ class HouseReal extends HouseBase {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     const ext = this._extent();
+    this._panLimit = ext;
     Object.assign(sun.shadow.camera, { left: -ext, right: ext, top: ext, bottom: -ext, near: 1, far: 300 });
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.02;
@@ -1423,6 +1466,89 @@ class HouseReal extends HouseBase {
 
   // air-to-water heat pump shaped after the SolvisLea Pro: anthracite cabinet on a
   // base frame, logo panel on the left and the fan grille on the right of its front
+  // fence along z.line: pillars (brick with a stone cap, slim metal or square wooden posts)
+  // at every corner and at most z.spacing apart; between them z.rails metal bars,
+  // or with infill: boards a closed wall of upright boards (a wooden gate or privacy fence)
+  _buildFence(z) {
+    const T = this._T, mat = this._mat, h = z.height || 0.7, kind = z.pillars || "brick", brick = kind === "brick";
+    const boards = z.infill === "boards", wood = new T.MeshStandardMaterial({ color: z.color || 0x3b2e25, roughness: 0.85 });
+    const pw = fencePillar(z), nRails = z.rails ?? 2, spacing = z.spacing || 2.5;
+    const metal = new T.MeshStandardMaterial({ color: 0x9a9fa4, roughness: 0.4, metalness: 0.3 });
+    const stone = new T.MeshStandardMaterial({ color: 0x8d8f91, roughness: 0.8 });
+    const piece = (geo, m, x, y, zz, ang = 0) => {
+      geo.rotateY(-ang);
+      geo.translate(x, y, zz);
+      const mesh = this._add(m === mat.brick ? worldUV(geo) : geo, m);
+      mesh.userData.room = z.id;
+      return mesh;
+    };
+    const pillar = ([x, y], ang) => {
+      const g0 = this._groundY([x, y]);
+      piece(new T.BoxGeometry(pw, h, pw), brick ? mat.brick : kind === "wood" ? wood : metal, x, g0 + h / 2, y, ang);
+      if (brick) piece(new T.BoxGeometry(pw + 0.08, 0.06, pw + 0.08), stone, x, g0 + h + 0.03, y, ang);
+      if (z.finial === "cube") {
+        // a zinc cube standing on one corner
+        const s = 0.16, geo = new T.BoxGeometry(s, s, s);
+        geo.rotateX(Math.PI / 4);
+        geo.rotateZ(Math.atan(Math.SQRT1_2));
+        piece(geo, metal, x, g0 + h + (brick ? 0.06 : 0) + s * Math.sqrt(3) / 2, y, ang);
+      }
+    };
+    fencePosts(z).forEach((q) => pillar(q.at, q.ang));
+    const pts = z.line;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+      if (!len) continue;
+      const ang = Math.atan2(dy, dx), n = Math.max(1, Math.ceil(len / spacing));
+      // bars between the pillars, each bay on its own
+      const bay = len / n, gap = bay - pw;
+      for (let j = 0; j < n; j++) {
+        const m = [a[0] + dx * (j + 0.5) / n, a[1] + dy * (j + 0.5) / n], g0 = this._groundY(m);
+        if (boards) {
+          // upright boards with narrow gaps, two cross battens behind
+          const k = Math.max(1, Math.round(gap / 0.14)), bw = gap / k;
+          for (let q = 0; q < k; q++) {
+            const t = (q + 0.5) / k - 0.5;
+            piece(new T.BoxGeometry(bw - 0.015, h - 0.1, 0.03), wood,
+              m[0] + Math.cos(ang) * t * gap, g0 + 0.05 + (h - 0.1) / 2, m[1] + Math.sin(ang) * t * gap, ang);
+          }
+          [0.25, 0.8].forEach((f) => piece(new T.BoxGeometry(gap - 0.04, 0.1, 0.03), wood,
+            m[0] - Math.sin(ang) * 0.03, g0 + h * f, m[1] + Math.cos(ang) * 0.03, ang));
+          continue;
+        }
+        for (let r = 0; r < nRails; r++) {
+          const y = g0 + h * (nRails === 1 ? 0.7 : 0.25 + 0.55 * r / (nRails - 1));
+          piece(new T.BoxGeometry(gap, 0.035, 0.035), metal, m[0], y, m[1], ang);
+        }
+      }
+    }
+  }
+
+  // a hedge along a two-point line with an arched passage in its middle and a rounded top
+  _buildHedgeArch(z) {
+    const T = this._T, [a, b] = z.line, len = Math.hypot(b[0] - a[0], b[1] - a[1]), ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const H = z.height || 3, t = z.width || 0.8, L = len / 2;
+    const ow = Math.min(z.arch.width || 1.1, len - 0.4) / 2, oh = Math.min(z.arch.height || 2.2, H - 0.4);
+    const dome = Math.min(L * 0.6, H * 0.3), r = Math.min(ow, oh);
+    const sh = new T.Shape();
+    sh.moveTo(-L, 0);
+    sh.lineTo(-ow, 0);
+    sh.lineTo(-ow, oh - r);
+    sh.absarc(0, oh - r, ow, Math.PI, 0, true);
+    sh.lineTo(ow, 0);
+    sh.lineTo(L, 0);
+    sh.lineTo(L, H - dome);
+    sh.absellipse(0, H - dome, L, dome, 0, Math.PI, false);
+    sh.lineTo(-L, 0);
+    const geo = new T.ExtrudeGeometry(sh, { depth: t, bevelEnabled: false, curveSegments: 24 });
+    geo.translate(0, 0, -t / 2);
+    geo.rotateY(-ang);
+    const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    geo.translate(m[0], this._groundY(m), m[1]);
+    geo.computeVertexNormals();
+    this._add(worldUV(geo), this._mat.hedge).userData.room = z.id;
+  }
+
   _buildHeatPump(z) {
     const T = this._T, [w, d, h] = HEATPUMP;
     const M = (color, o = {}) => new T.MeshStandardMaterial({ color, roughness: 0.6, ...o });
@@ -1541,10 +1667,12 @@ class HouseReal extends HouseBase {
   _buildGround() {
     const T = this._T;
     const flat = this._zones().filter((z) => ["lawn", "paved", "road", "bed"].includes(z.kind || "paved"));
-    const paving = this._house.materials?.paving;
+    const paving = this._house.materials?.paving, mats = this._house.materials || {};
+    const wallBricks = mats.brick || ["#6a5157", "#59464c", "#76595f", "#604b51", "#7d6166", "#4f3f44"];
     const lookOf = (z) => (z.kind || "paved") === "paved" ? GROUND[z.surface || paving] || GROUND.paved : GROUND[z.kind];
-    if (!flat.length) return;
-    const pts = flat.flatMap(outline);
+    const fences = this._zones().filter((z) => z.kind === "fence" && z.border === "brick" && z.line?.length > 1);
+    if (!flat.length && !fences.length) return;
+    const pts = [...flat.flatMap(outline), ...fences.flatMap((z) => z.line)];
     const x0 = Math.min(...pts.map((p) => p[0])) - 0.5, x1 = Math.max(...pts.map((p) => p[0])) + 0.5;
     const z0 = Math.min(...pts.map((p) => p[1])) - 0.5, z1 = Math.max(...pts.map((p) => p[1])) + 0.5;
     const ppm = Math.min(48, 4096 / Math.max(x1 - x0, z1 - z0));
@@ -1630,6 +1758,76 @@ class HouseReal extends HouseBase {
           g.stroke(kerb);
         }
       }
+      if (z.border === "brick") {
+        // edging of wall bricks set on edge, 24 cm long and 8 cm wide on top, inside the zone;
+        // none where the zone runs on into another edged zone of the same surface
+        const same = flat.filter((o) => o !== z && o.border === z.border && lookOf(o) === look).map(outline);
+        const w = 0.08, len = 0.24, joint = 0.012;
+        p.forEach((a, i) => {
+          const b = p[(i + 1) % p.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (!l) return;
+          const u = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+          let nv = [u[1], -u[0]];
+          const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          if (!inside([mid[0] + nv[0] * 0.05, mid[1] + nv[1] * 0.05], p)) nv = [-nv[0], -nv[1]];
+          const n = Math.max(1, Math.round(l / len)), bl = l / n;
+          for (let k = 0; k < n; k++) {
+            const s0 = k * bl, c = [a[0] + u[0] * (s0 + bl / 2), a[1] + u[1] * (s0 + bl / 2)];
+            if (same.some((q) => inside([c[0] - nv[0] * 0.1, c[1] - nv[1] * 0.1], q))) continue;
+            const q0 = [a[0] + u[0] * s0, a[1] + u[1] * s0], q1 = [q0[0] + u[0] * bl, q0[1] + u[1] * bl];
+            const quad = (p0, p1, d0, d1, col) => {
+              g.fillStyle = col;
+              g.beginPath();
+              g.moveTo(p0[0] + nv[0] * d0, p0[1] + nv[1] * d0);
+              g.lineTo(p1[0] + nv[0] * d0, p1[1] + nv[1] * d0);
+              g.lineTo(p1[0] + nv[0] * d1, p1[1] + nv[1] * d1);
+              g.lineTo(p0[0] + nv[0] * d1, p0[1] + nv[1] * d1);
+              g.fill();
+            };
+            quad(q0, q1, 0, w + joint, mats.mortar || "#8a8480");
+            quad([q0[0] + u[0] * joint / 2, q0[1] + u[1] * joint / 2], [q1[0] - u[0] * joint / 2, q1[1] - u[1] * joint / 2],
+              joint / 2, w + joint / 2, wallBricks[Math.floor(rnd() * wallBricks.length)]);
+          }
+        });
+      }
+    });
+    // under a fence: one row of flat wall bricks laid lengthwise along the line, and a ring around each pillar
+    const brickAt = (x, y, ang, w, d) => {
+      g.save();
+      g.translate(x, y);
+      g.rotate(ang);
+      g.fillStyle = mats.mortar || "#8a8480";
+      g.fillRect(-w / 2, -d / 2, w, d);
+      g.fillStyle = wallBricks[Math.floor(rnd() * wallBricks.length)];
+      g.fillRect(-w / 2 + 0.006, -d / 2 + 0.006, w - 0.012, d - 0.012);
+      g.restore();
+    };
+    fences.forEach((z) => {
+      const L = 0.115, W = 0.24, half = fencePillar(z) / 2, posts = fencePosts(z);
+      posts.forEach((p, i) => {
+        const q = posts[i + 1];
+        if (!q) return;
+        const [ax, ay] = p.at, [bx, by] = q.at, d = Math.hypot(bx - ax, by - ay), off = half + L, gap = d - 2 * off;
+        if (gap <= 0) return;
+        const ang = Math.atan2(by - ay, bx - ax), n = Math.max(1, Math.round(gap / W));
+        for (let k = 0; k < n; k++) {
+          const t = (off + (k + 0.5) * gap / n) / d;
+          brickAt(ax + (bx - ax) * t, ay + (by - ay) * t, ang, gap / n, L);
+        }
+      });
+      fencePosts(z).forEach(({ at: [x, y], ang }) => {
+        const o = half + L / 2, side = 2 * (half + L), n = Math.max(1, Math.round(side / W));
+        const ca = Math.cos(ang), sa = Math.sin(ang), P = (u, v) => [x + u * ca - v * sa, y + u * sa + v * ca];
+        for (let k = 0; k < n; k++) {
+          const u = -side / 2 + (k + 0.5) * side / n;
+          [-o, o].forEach((v) => brickAt(...P(u, v), ang, side / n, L));
+        }
+        const m = Math.max(1, Math.round((2 * half) / W));
+        for (let k = 0; k < m; k++) {
+          const v = -half + (k + 0.5) * (2 * half) / m;
+          [-o, o].forEach((u) => brickAt(...P(u, v), ang, L, (2 * half) / m));
+        }
+      });
     });
     const t = new T.CanvasTexture(c);
     t.colorSpace = T.SRGBColorSpace;
@@ -1724,8 +1922,11 @@ class HouseReal extends HouseBase {
         this._buildHeatPump(z);
       } else if (kind === "stairs") {
         this._buildStairs(z);
+      } else if (kind === "fence") {
+        if (z.line?.length > 1) this._buildFence(z);
       } else if (kind === "hedge") {
-        extrude(z.height || 1.6, 0, mat.hedge);
+        if (z.arch && z.line?.length === 2) this._buildHedgeArch(z);
+        else extrude(z.height || 1.6, 0, mat.hedge);
       } else if (kind === "deck") {
         extrude(0.12, 0.25, mat.wood);
         if (z.roof) extrude(0.08, z.roof, mat.shedRoof);

@@ -8,7 +8,7 @@ Interaktives 3D-Modell deines Hauses als Home-Assistant-Dashboard-Karte, in zwei
 
 - **Schematisch:** schnelles CSS-3D-Modell ohne Abhängigkeiten. Räume leuchten in der Farbe ihrer Lampen, es gibt eine Temperatur-Ansicht, Geschosse lassen sich einzeln oder gestapelt zeigen.
 - **Realistisch:** three.js-Modell mit Wänden, Sattel-, Quer- und Zeltdächern, Bäumen, Büschen und Erdwällen. Die Schatten folgen dem echten Sonnenstand aus `sun.sun`, nachts hellt Mondlicht das Haus auf und die Fenster leuchten in der Farbe der Lampen dahinter. EG und OG lassen sich aufschneiden. Rasen, Pflaster und Beete liegen als klare Flächen auf dem Boden, wahlweise dient ein Luftbild als Boden.
-- **Bedienung:** Ziehen dreht, Mausrad oder zwei Finger zoomen. Tippen schaltet das Licht im Raum, Halten öffnet die Raumseite, eine Kamera oder die Details.
+- **Bedienung:** Ziehen dreht. Rechte Maustaste (oder Shift + Ziehen) und zwei Finger verschieben die Ansicht, Mausrad oder Zwei-Finger-Spreizen zoomen. Der Knopf unten rechts setzt die Ansicht zurück. Tippen schaltet das Licht im Raum, Halten öffnet die Raumseite, eine Kamera oder die Details.
 
 Über den Knopf rechts oben wechselst du zwischen den Darstellungen. Die Wahl merkt sich der Browser.
 
@@ -79,15 +79,15 @@ Flächen und Objekte rund ums Haus. Jede Zone hat `id`, optional `name`, eine Fo
 |---|---|
 | `lawn`, `paved` (Standard), `road`, `bed` | flache Fläche. Sie liegen in Listenreihenfolge übereinander: eine Rasen-Insel nach dem Pflaster liegt obenauf. In der realistischen Darstellung nur ohne `house.ortho`. |
 | `water`, `deck` | Teich, Holzdeck |
-
-`paved`-Flächen haben einen Belag: `surface: slabs` (graue Platten, Standard), `clinker` (rotbrauner Pflasterklinker im Läuferverband mit Rollschicht am Rand), `concrete` (graues Betonpflaster) oder `gravel` (Kies). Ohne `surface` gilt `house.materials.paving`. Grenzen zwei Flächen mit gleichem Belag aneinander, gehen sie ohne Kante ineinander über.
-
 | `building` | Nebengebäude mit Satteldach, `height`. `walls: brick` mauert es in Klinker mit Ziegeldach, `porch: <id einer deck-Zone>` zieht das Dach über diese Veranda und stellt Pfosten darunter. |
-| `hedge` | Hecke, `height` |
+| `hedge` | Hecke, `height`. Statt einer Form geht auch `line` mit `width` (Dicke, Standard 0,8). Mit zwei Punkten und `arch: { width, height }` wird daraus ein Heckenbogen: oben gerundet, mit einem Rundbogen-Durchgang in der Mitte (Standard 1,1 × 2,2 m). |
 | `mower` | Mähroboter mit Ladestation, gestaltet nach dem Husqvarna Automower 450X: `at: [x, y]` statt einer Form, `heading` (Blickrichtung der Nase in Grad, 0 = oben auf dem Plan, im Uhrzeigersinn, Station vor der Nase), `entity` (`lawn_mower.…`). Ist er angedockt, steht er auf der Station und das Ladelicht leuchtet, sonst steht die Station leer und er ein Stück davor auf dem Rasen. Die echte Position kennt die Karte nicht. Halten öffnet die Details. |
 | `heatpump` | Außeneinheit einer Wärmepumpe, gestaltet nach der SolvisLea Pro 7 (117 × 73 × 96 cm): `at: [x, y]` (Mitte), `heading` (Richtung, in die das Lüftergitter zeigt, wie bei `mower`), optional `entity` für die Details beim Halten. |
 | `stairs` | Außentreppe aus Stahl mit Gitterroststufen: `from` (Fuß des Laufs), `to` (oberste Stufe), `height`, `width` (Standard 0,8), `landing` (Podestlänge hinter `to`). Das Geländer kommt auf die Seite, die nicht an der Hauswand liegt. |
+| `fence` | Zaun entlang `line` (Punkte wie bei `berm`): `height` (Standard 0,7), `pillars` (`brick` für Klinkerpfeiler mit Abdeckplatte, Standard, `metal` für schlanke Pfosten oder `wood` für Holzpfosten), `spacing` (größter Pfeilerabstand, Standard 2,5), `rails` (Anzahl der Querstäbe, Standard 2). `pillars: wood` mit `infill: boards` ergibt eine geschlossene Bretterwand oder ein Holztor, `color` setzt dann die Holzfarbe. An jedem Knick der Linie steht ein Pfeiler. `rails: 0` lässt nur die Pfeiler stehen, etwa zwei Torpfeiler; `finial: cube` setzt auf jeden einen auf der Spitze stehenden Zinkwürfel. `border: brick` pflastert eine Reihe Wandziegel unter den Zaun und um jeden Pfeiler. |
 | `berm` | Erdwall entlang `line` (Mittellinie statt Form): `height`, `width` (Kronenbreite), `base` (Fußbreite). Pflanzen darauf stehen auf dem Wall, das Luftbild liegt darüber. |
+
+`paved`-Flächen haben einen Belag: `surface: slabs` (graue Platten, Standard), `clinker` (rotbrauner Pflasterklinker im Läuferverband mit Rollschicht am Rand), `concrete` (graues Betonpflaster) oder `gravel` (Kies). Ohne `surface` gilt `house.materials.paving`. Grenzen zwei Flächen mit gleichem Belag aneinander, gehen sie ohne Kante ineinander über. Mit `border: brick` bekommt eine Fläche (`paved`, `bed`, `lawn`) eine Einfassung aus hochkant gesetzten Ziegeln in den Farben der Außenwand (`house.materials.brick`), etwa ein Kiesbeet. Ein Weg geht als `line` mit `width` (Standard 1 m), etwa `{ kind: paved, line: [[0, 0], [0, -6]], width: 1, border: brick }`.
 
 Dazu `roof: <Höhe>` für überdachte Flächen und `label: [x, y]` oder `label: false`. Zonen können dieselben Entitäten haben wie Räume (`lights`, `motion`, `more_info`, …).
 
